@@ -2,41 +2,91 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>댄스 메트로놈</title>
 <style>
   :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
-    margin: 0; height: 100dvh; box-sizing: border-box; padding: 24px;
+    margin: 0 auto; height: 100dvh; max-width: 432px; padding: 16px;
+    padding-bottom: calc(60px + max(16px, env(safe-area-inset-bottom)));
     display: flex; flex-direction: column; align-items: center; gap: 12px;
     font-family: system-ui, sans-serif; background: #0b1124; color: #f2f2f2;
     touch-action: manipulation;
   }
-  #pulse { position: fixed; inset: 0; z-index: -1; background: #3d6bff; opacity: 0; pointer-events: none; }
-  body > * { flex-shrink: 0; }  /* 화면이 낮으면 버튼을 줄이지 않고 스크롤한다 */
-  #stage { flex: 1; min-height: 160px; width: 100%; container-type: size; display: grid; place-items: center; }
+  #pulse { position: fixed; inset: 0; z-index: 1; background: #3d6bff; opacity: 0; pointer-events: none; }
+  button, input { font: inherit; color: inherit; }
+  button { padding: 0; border: 0; background: none; }
+
+  /* 가운데: 남는 자리 전체가 재생/정지 버튼이고, 캐릭터는 그 안에서 최대 360px */
+  .stage { position: relative; flex: 1; min-height: 0; width: 100%; container-type: size; }
+  #toggle { width: 100%; height: 100%; display: grid; place-items: center; -webkit-tap-highlight-color: transparent; }
   /* 12장면(4×3칸) 합본. 1번 장면이 박에 맞는 기준 장면이다. 화면 배경색은 움짤 배경색과 같게 둔다 */
   #dancer { width: min(360px, 100cqw, 100cqh); aspect-ratio: 1; border-radius: 12px; background: url(santa.webp) 0 0 / 400% 300%; }
-  #beat { font-size: 40px; line-height: 1; font-weight: 700; font-variant-numeric: tabular-nums; }
-  label { font-size: 20px; }
-  #bpm { width: 4ch; height: 56px; font-size: 40px; text-align: center; }
-  #slider { width: 100%; max-width: 400px; height: 48px; }
-  #toggle { width: 100%; max-width: 400px; height: 72px; font-size: 24px; border: 0; border-radius: 16px; background: #f2f2f2; color: #14161c; }
-  #toggle:disabled { opacity: .4; }
-  .flash { display: flex; align-items: center; gap: 12px; min-height: 48px; }
-  .flash input { width: 28px; height: 28px; }
-  .flash small { display: block; font-size: 14px; }
+  #hint { position: absolute; inset: auto 0 8px; text-align: center; pointer-events: none; }
+
+  .beats { display: flex; gap: 8px; }
+  .beats span { width: 16px; height: 16px; border: 1px solid #777; border-radius: 4px; }
+  .beats .now { background: #f2f2f2; }
+
+  .bpm { display: flex; align-items: center; gap: 4px; }
+  #bpm { width: 3.4ch; height: 56px; padding: 0; font-size: 40px; text-align: center; background: none; border: 1px solid #777; border-radius: 12px; appearance: textfield; }
+  #bpm::-webkit-inner-spin-button { appearance: none; }
+  /* 보이는 원은 32px, 눌리는 자리는 48px */
+  .icon { flex: none; width: 48px; height: 48px; display: grid; place-items: center; }
+  .icon span { width: 32px; height: 32px; display: grid; place-items: center; font-size: 20px; line-height: 1; border-radius: 50%; background: #333845; }
+  /* 길게 누를 때 글자 선택이나 메뉴가 뜨지 않게 한다 */
+  #down, #up { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #open { position: fixed; top: max(8px, env(safe-area-inset-top)); right: 8px; }
+
+  /* 오른쪽에서 나오는 사이드바 */
+  #sidebar { margin: 0 0 0 auto; padding: 0; border: 0; width: min(320px, 85vw); height: 100dvh; max-height: none; background: #23262f; color: #f2f2f2; }
+  #sidebar[open] { animation: slide .2s ease-out; }
+  @keyframes slide { from { transform: translateX(100%); } }
+  @media (prefers-reduced-motion: reduce) { #sidebar[open] { animation: none; } }
+  .panel { height: 100%; overflow-y: auto; padding: max(8px, env(safe-area-inset-top)) 8px max(16px, env(safe-area-inset-bottom)) 16px; }
+  .head { display: flex; justify-content: space-between; margin-left: -8px; }
+  form { display: grid; gap: 8px; padding: 8px 8px 16px 0; }
+  form input { width: 100%; height: 48px; padding: 0 12px; font-size: 16px; border: 1px solid #777; border-radius: 12px; background: #14161c; }
+  form button { height: 48px; border-radius: 12px; background: #f2f2f2; color: #14161c; }
+  #warn { margin: 0 8px 8px 0; font-size: 14px; color: #ffc966; }
+  #list { list-style: none; margin: 0; padding: 0 8px 0 0; }
+  #list:empty::after { content: '저장된 BPM이 없어요'; color: #aaa; }
+  #list button { width: 100%; min-height: 56px; padding: 8px 0; display: flex; align-items: center; gap: 12px; text-align: left; border-bottom: 1px solid #3c4150; }
+  #list b { flex: none; width: 3ch; font-size: 24px; text-align: right; }
+  #list span { min-width: 0; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
   <div id="pulse"></div>
-  <div id="stage"><div id="dancer"></div></div>
-  <div id="beat" aria-hidden="true">–</div>
+  <div class="stage"><button id="toggle" aria-label="시작" disabled><span id="dancer"></span></button><span id="hint">산타를 터치하면 시작</span></div>
   <p id="error" role="alert" hidden></p>
-  <label>BPM <input id="bpm" type="number" inputmode="numeric" min="40" max="240" value="120"></label>
-  <input id="slider" type="range" min="40" max="240" value="120" aria-label="BPM 슬라이더">
-  <label class="flash"><input id="flash" type="checkbox"><span>화면 깜빡임<small>빛에 민감하면 꺼 주세요</small></span></label>
-  <button id="toggle" disabled>시작</button>
+
+  <div class="beats" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+  <div class="bpm">
+    <button id="down" class="icon" aria-label="BPM 내리기"><span>−</span></button>
+    <input id="bpm" type="number" inputmode="numeric" min="40" max="240" value="120" aria-label="BPM">
+    <button id="up" class="icon" aria-label="BPM 올리기"><span>+</span></button>
+  </div>
+
+  <button id="open" class="icon" aria-label="저장된 BPM 열기"><span>+</span></button>
+
+  <dialog id="sidebar" aria-label="저장된 BPM">
+    <div class="panel">
+      <div class="head">
+        <button id="add" class="icon" aria-label="현재 BPM 저장하기"><span>+</span></button>
+        <button id="close" class="icon" aria-label="닫기"><span>×</span></button>
+      </div>
+      <form id="form" hidden>
+        <label for="info">현재 BPM 정보 (<span id="current"></span> BPM)</label>
+        <input id="info" required pattern=".*\S.*" title="내용을 입력해 주세요" placeholder="예: 곡 이름" autocomplete="off">
+        <button>저장</button>
+      </form>
+      <p id="warn" role="alert" hidden>이 화면에서는 저장 공간을 쓸 수 없어서, 닫으면 목록이 사라져요.</p>
+      <ul id="list"></ul>
+    </div>
+  </dialog>
 
 <!-- 박자 엔진: 오디오 스레드에서 실행된다. test.html도 이 코드를 그대로 꺼내 검사한다. -->
 <script type="text/plain" id="engine">
@@ -99,11 +149,13 @@ registerProcessor('metronome', class extends AudioWorkletProcessor {
 const $ = id => document.getElementById(id);
 const ctx = new AudioContext();
 let node = null;
+let bpm = 120;
 let queue = [];   // 엔진이 보냈지만 아직 화면에 그리지 않은 박
 let drawId = 0;
 let last = null;  // 마지막으로 화면에 그린 박
 
-$('flash').checked = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+const lamps = document.querySelectorAll('.beats span');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');  // 켠 사람에게는 깜빡이지 않는다
 
 function draw() {
   drawId = requestAnimationFrame(draw);
@@ -112,11 +164,11 @@ function draw() {
   let due = null;
   while (queue.length && queue[0].time <= now) due = queue.shift();  // 밀린 박은 마지막 것만 남긴다
   if (due) last = due;
-  if (last) dance(last.beat + Math.max(0, now - last.time) * $('slider').value / 60);
+  if (last) dance(last.beat + Math.max(0, now - last.time) * bpm / 60);
   if (!due) return;
-  $('beat').textContent = due.beat + 1;
-  if (due.flash && $('flash').checked && now - due.time < 0.1) {  // 0.1초 넘게 늦은 깜빡임은 버린다
-    // 0.7보다 진하게 하면 밝기 변화가 WCAG의 '섬광' 기준(10%)을 넘는다
+  lamps.forEach((lamp, i) => lamp.classList.toggle('now', i === due.beat));
+  if (due.flash && !reducedMotion.matches && now - due.time < 0.1) {  // 0.1초 넘게 늦은 깜빡임은 버린다
+    // 0.7보다 진하게 하면 배경의 밝기 변화가 WCAG의 '섬광' 기준(10%)을 넘는다
     $('pulse').animate([{ opacity: due.beat === 0 ? 0.7 : 0.3 }, { opacity: 0 }], { duration: 300, easing: 'ease-out' });
   }
 }
@@ -127,15 +179,14 @@ function dance(position) {
   $('dancer').style.backgroundPosition = `${frame % 4 / 3 * 100}% ${Math.floor(frame / 4) / 2 * 100}%`;
   // 박에서 커졌다가 0.1초쯤에 걸쳐 돌아온다. 첫 박은 더 크게
   const size = Math.floor(position) % 4 === 0 ? 0.08 : 0.025;
-  $('dancer').style.transform = `scale(${1 + size * Math.exp(-part * 60 / $('slider').value / 0.1)})`;
+  $('dancer').style.transform = `scale(${1 + size * Math.exp(-part * 60 / bpm / 0.1)})`;
 }
 
 function setBpm(value) {
-  const bpm = Math.min(240, Math.max(40, Math.round(value) || 120));
-  $('bpm').value = $('slider').value = bpm;
+  bpm = Math.min(240, Math.max(40, Math.round(value) || 120));
+  $('bpm').value = bpm;
   if (node) node.parameters.get('bpm').value = bpm;
 }
-$('slider').oninput = e => setBpm(e.target.value);
 $('bpm').onchange = e => setBpm(e.target.value);
 
 $('toggle').onclick = () => {
@@ -147,18 +198,74 @@ $('toggle').onclick = () => {
     cancelAnimationFrame(drawId);
     last = null;
     $('dancer').style = '';
-    $('beat').textContent = '–';
+    lamps.forEach(lamp => lamp.classList.remove('now'));
   } else {
     ctx.resume();  // iPhone은 터치 처리 안에서 바로 불러야 소리가 난다
     node = new AudioWorkletNode(ctx, 'metronome', {
       numberOfInputs: 0,
-      parameterData: { bpm: +$('slider').value },
+      parameterData: { bpm },
     });
     node.port.onmessage = e => queue.push(e.data);
     node.connect(ctx.destination);
     draw();
   }
-  $('toggle').textContent = node ? '정지' : '시작';
+  $('toggle').ariaLabel = node ? '정지' : '시작';
+  $('hint').hidden = !!node;
+};
+
+// 한 번 누르면 1, 0.4초 넘게 누르고 있으면 0.05초마다 1씩 바뀐다
+let holdTimer;
+function holdable(button, change) {
+  const step = () => setBpm(+$('bpm').value + change);
+  const repeat = () => { step(); holdTimer = setTimeout(repeat, 50); };
+  button.onpointerdown = e => {
+    if (e.button) return;
+    clearTimeout(holdTimer);  // 두 버튼을 함께 눌러도 타이머는 하나만 돈다
+    button.setPointerCapture(e.pointerId);
+    step();
+    holdTimer = setTimeout(repeat, 400);
+  };
+  button.onpointerup = button.onpointercancel = () => clearTimeout(holdTimer);
+  button.oncontextmenu = e => e.preventDefault();
+  button.onclick = e => { if (e.detail === 0) step(); };  // 키보드로 누른 경우
+}
+holdable($('down'), -1);
+holdable($('up'), 1);
+
+const KEY = 'dance-metronome-bpms';
+let saved = [];
+try { saved = JSON.parse(localStorage.getItem(KEY)) || []; } catch { $('warn').hidden = false; }
+
+function drawList() {
+  $('list').replaceChildren(...saved.map(({ bpm, info }) => {
+    const item = document.createElement('li'), button = document.createElement('button');
+    const number = document.createElement('b'), text = document.createElement('span');
+    number.textContent = bpm;
+    text.textContent = info;
+    button.append(number, text);
+    button.onclick = () => { setBpm(bpm); $('sidebar').close(); };
+    item.append(button);
+    return item;
+  }));
+}
+drawList();
+
+$('open').onclick = () => $('sidebar').showModal();
+$('close').onclick = () => $('sidebar').close();
+$('sidebar').onclick = e => { if (e.target === $('sidebar')) $('sidebar').close(); };  // 바깥을 누르면 닫힌다
+$('sidebar').onclose = () => { $('form').hidden = true; $('form').reset(); };
+$('add').onclick = () => {
+  $('current').textContent = bpm;
+  $('form').hidden = false;
+  $('info').focus();
+};
+$('form').onsubmit = e => {
+  e.preventDefault();
+  saved.unshift({ bpm, info: $('info').value.trim() });
+  try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch { $('warn').hidden = false; }
+  drawList();
+  $('form').hidden = true;
+  $('form').reset();
 };
 
 (async () => {
