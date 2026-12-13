@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ko">
+<meta charset="utf-8">
+<title>박자 엔진 테스트</title>
+<pre id="log"></pre>
+<script>
+// index.html의 엔진을 그대로 꺼내 실시간보다 빠르게 돌리고, 나온 소리에서 클릭 위치를 찾는다.
+const SR = 48000;
+const log = text => { document.getElementById('log').textContent += text + '\n'; };
+const assert = (ok, message) => { if (!ok) throw new Error(message); };
+
+// changes: [[프레임, bpm], ...] (프레임은 엔진 처리 단위인 128의 배수)
+async function render(engineUrl, seconds, bpm, changes = []) {
+  const ctx = new OfflineAudioContext(1, seconds * SR, SR);
+  await ctx.audioWorklet.addModule(engineUrl);
+  const node = new AudioWorkletNode(ctx, 'metronome', { numberOfInputs: 0, parameterData: { bpm } });
+  for (const [frame, value] of changes) node.parameters.get('bpm').setValueAtTime(value, frame / SR);
+  const messages = [];
+  node.port.onmessage = e => messages.push(e.data);
+  node.connect(ctx.destination);
+  const data = (await ctx.startRendering()).getChannelData(0);
+
+  const clicks = [];
+  let lastSound = -Infinity;
+  for (let i = 0; i < data.length; i++) {
+    if (data[i] === 0) continue;
+    if (i - lastSound > 100) clicks.push(i);
+    lastSound = i;
+  }
+  await new Promise(r => setTimeout(r, 200));  // 남은 박 메시지가 도착할 시간
+  assert(messages.length === clicks.length, `메시지 ${messages.length}개, 클릭 ${clicks.length}개`);
+  messages.forEach((m, i) => assert(Math.round(m.time * SR) === clicks[i], `${i}번 박의 메시지 시각이 소리와 다름`));
+  return { clicks, data, messages };
+}
+
+function assertClicks(clicks, expected) {
+  assert(clicks.length === expected.length, `클릭 ${clicks.length}개, 기대 ${expected.length}개`);
+  const worst = Math.max(...clicks.map((c, i) => Math.abs(c - expected[i])));
+  assert(worst <= 1, `최대 오차 ${worst}샘플`);
+  return `클릭 ${clicks.length}개, 최대 오차 ${worst.toFixed(2)}샘플`;
+}
+
+const tenMinutes = bpm => async url => {
+  const { clicks } = await render(url, 600, bpm);
+  return assertClicks(clicks, Array.from({ length: bpm * 10 }, (_, i) => i * SR * 60 / bpm));
+};
+
+const tests = {
+  '120 BPM 10분': tenMinutes(120),
+  '133 BPM 10분 (나누어떨어지지 않는 간격)': tenMinutes(133),
+  '4/4에서 0, 4, 8번째가 첫 박': async url => {
+    const { clicks, data, messages } = await render(url, 6, 120);
+    const accents = list => list.flatMap((yes, i) => yes ? [i] : []).join();
+    const loudest = Math.max(...clicks.map(c => data[c]));  // 높은 음은 첫 샘플 값이 더 크다
+    assert(accents(clicks.map(c => data[c] === loudest)) === '0,4,8', '소리의 첫 박 위치가 다름');
+    assert(accents(messages.map(m => m.beat === 0)) === '0,4,8', '메시지의 첫 박 위치가 다름');
+  },
+  'BPM 변경: 다음 박 = 마지막 박 + 새 간격': async url => {
+    // 120 → 60, 0.5초 박 직후에 변경 → 다음 박은 1.5초
+    const { clicks } = await render(url, 3, 120, [[250 * 128, 60]]);
+    return assertClicks(clicks, [0, 24000, 72000, 120000]);
+  },
+  'BPM 변경: 새 박 시각이 이미 지났으면 바로 한 번만': async url => {
+    // 60 → 240, 0.25초를 이미 넘긴 시점에 변경
+    const at = 338 * 128;
+    const { clicks } = await render(url, 1.5, 60, [[at, 240]]);
+    return assertClicks(clicks, [0, at, at + 12000, at + 24000]);
+  },
+  'BPM 슬라이더를 빠르게 움직여도 박이 겹치지 않음': async url => {
+    const changes = Array.from({ length: 800 }, (_, i) => [(i + 1) * 4 * 128, 40 + (i * 37) % 201]);
+    const { clicks } = await render(url, 10, 120, changes);
+    const gaps = clicks.slice(1).map((c, i) => c - clicks[i]);
+    const min = Math.min(...gaps);
+    assert(min >= SR * 60 / 240 - 1, `최소 간격 ${min}샘플`);
+    return `최소 간격 ${(min / SR * 1000).toFixed(1)}ms (240 BPM = 250ms)`;
+  },
+};
+
+(async () => {
+  const html = await (await fetch('index.html', { cache: 'no-store' })).text();
+  const engine = new DOMParser().parseFromString(html, 'text/html').getElementById('engine').textContent;
+  const url = URL.createObjectURL(new Blob([engine], { type: 'text/javascript' }));
+  let failed = 0;
+  for (const [name, test] of Object.entries(tests)) {
+    try { log(`통과  ${name}  ${await test(url) ?? ''}`); }
+    catch (e) { failed++; log(`실패  ${name}  ${e.message}`); }
+  }
+  log(failed ? `\n${failed}개 실패` : '\n모두 통과');
+})();
+</script>
+</html>

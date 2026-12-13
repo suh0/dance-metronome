@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>댄스 메트로놈</title>
+<style>
+  :root { color-scheme: dark; }
+  body {
+    margin: 0; min-height: 100dvh; box-sizing: border-box; padding: 24px;
+    display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 24px;
+    font-family: system-ui, sans-serif; background: #14161c; color: #f2f2f2;
+    touch-action: manipulation;
+  }
+  #beat { margin: auto; font-size: 160px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  label { font-size: 20px; }
+  #bpm { width: 4ch; height: 56px; font-size: 40px; text-align: center; }
+  #slider { width: 100%; max-width: 400px; height: 48px; }
+  #toggle { width: 100%; max-width: 400px; height: 72px; font-size: 24px; border: 0; border-radius: 16px; background: #4c7dff; color: #fff; }
+  #toggle:disabled { opacity: .4; }
+</style>
+</head>
+<body>
+  <div id="beat" aria-hidden="true">–</div>
+  <p id="error" role="alert" hidden></p>
+  <label>BPM <input id="bpm" type="number" inputmode="numeric" min="40" max="240" value="120"></label>
+  <input id="slider" type="range" min="40" max="240" value="120" aria-label="BPM 슬라이더">
+  <button id="toggle" disabled>시작</button>
+
+<!-- 박자 엔진: 오디오 스레드에서 실행된다. test.html도 이 코드를 그대로 꺼내 검사한다. -->
+<script type="text/plain" id="engine">
+const BEATS_PER_BAR = 4;
+const CLICK_LENGTH = Math.round(sampleRate * 0.05);
+
+registerProcessor('metronome', class extends AudioWorkletProcessor {
+  static parameterDescriptors = [
+    { name: 'bpm', defaultValue: 120, minValue: 40, maxValue: 240, automationRate: 'k-rate' },
+  ];
+
+  beat = 0;              // 다음에 울릴 박 번호
+  next = null;           // 다음 박 위치(샘플). 소수점을 버리지 않아 오차가 쌓이지 않는다
+  last = null;           // 마지막 박 위치(샘플)
+  clickAt = -Infinity;   // 지금 울리는 클릭이 시작된 샘플
+  stopped = false;
+
+  constructor() {
+    super();
+    this.port.onmessage = () => { this.stopped = true; };  // 메시지는 정지 하나뿐이다
+  }
+
+  process(_inputs, [[out]], { bpm: [bpm] }) {
+    const interval = sampleRate * 60 / bpm;
+    if (this.next === null) {
+      this.next = currentFrame;
+    } else if (bpm !== this.bpm) {
+      // 새 간격으로 다시 잡되, 이미 지난 시각이면 지금 한 번만 울린다
+      this.next = Math.max(this.last + interval, currentFrame);
+    }
+    this.bpm = bpm;
+
+    for (let i = 0; i < out.length; i++) {
+      const frame = currentFrame + i;
+      if (!this.stopped && frame >= Math.round(this.next)) {
+        this.clickAt = frame;
+        this.freq = this.beat % BEATS_PER_BAR === 0 ? 1600 : 1000;
+        this.port.postMessage({ beat: this.beat % BEATS_PER_BAR, time: frame / sampleRate });
+        this.beat++;
+        this.last = this.next;
+        this.next += interval;
+      }
+      const age = frame - this.clickAt;
+      if (age < CLICK_LENGTH) {
+        // age + 1: 첫 샘플부터 소리가 있어야 테스트가 클릭 위치를 정확히 찾는다
+        out[i] = 0.8 * Math.sin(2 * Math.PI * this.freq * (age + 1) / sampleRate) * Math.exp(-age / (sampleRate * 0.008));
+      }
+    }
+    return !this.stopped || currentFrame - this.clickAt < CLICK_LENGTH;  // 정지해도 울리던 클릭은 끝까지 낸다
+  }
+});
+</script>
+
+<script>
+const $ = id => document.getElementById(id);
+const ctx = new AudioContext();
+let node = null;
+
+function setBpm(value) {
+  const bpm = Math.min(240, Math.max(40, Math.round(value) || 120));
+  $('bpm').value = $('slider').value = bpm;
+  if (node) node.parameters.get('bpm').value = bpm;
+}
+$('slider').oninput = e => setBpm(e.target.value);
+$('bpm').onchange = e => setBpm(e.target.value);
+
+$('toggle').onclick = () => {
+  if (node) {
+    node.port.onmessage = null;
+    node.port.postMessage('stop');
+    node = null;
+    $('beat').textContent = '–';
+  } else {
+    ctx.resume();  // iPhone은 터치 처리 안에서 바로 불러야 소리가 난다
+    node = new AudioWorkletNode(ctx, 'metronome', {
+      numberOfInputs: 0,
+      parameterData: { bpm: +$('slider').value },
+    });
+    node.port.onmessage = e => { $('beat').textContent = e.data.beat + 1; };
+    node.connect(ctx.destination);
+  }
+  $('toggle').textContent = node ? '정지' : '시작';
+};
+
+(async () => {
+  try {
+    if (!ctx.audioWorklet) throw new Error('HTTPS 주소로 열어야 소리를 낼 수 있어요.');
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([$('engine').textContent], { type: 'text/javascript' })));
+    $('toggle').disabled = false;
+  } catch (e) {
+    $('error').textContent = e.message;
+    $('error').hidden = false;
+  }
+})();
+
+// 부하 시험: 주소 뒤에 ?stress를 붙이면 1초마다 화면을 0.5초씩 멈춘다
+if (location.search === '?stress') {
+  setInterval(() => { const end = performance.now() + 500; while (performance.now() < end); }, 1000);
+}
+</script>
+</body>
+</html>
