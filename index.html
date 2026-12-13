@@ -7,13 +7,17 @@
 <style>
   :root { color-scheme: dark; }
   body {
-    margin: 0; min-height: 100dvh; box-sizing: border-box; padding: 24px;
-    display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 24px;
-    font-family: system-ui, sans-serif; background: #14161c; color: #f2f2f2;
+    margin: 0; height: 100dvh; box-sizing: border-box; padding: 24px;
+    display: flex; flex-direction: column; align-items: center; gap: 12px;
+    font-family: system-ui, sans-serif; background: #0b1124; color: #f2f2f2;
     touch-action: manipulation;
   }
   #pulse { position: fixed; inset: 0; z-index: -1; background: #3d6bff; opacity: 0; pointer-events: none; }
-  #beat { margin: auto; font-size: 160px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  body > * { flex-shrink: 0; }  /* 화면이 낮으면 버튼을 줄이지 않고 스크롤한다 */
+  #stage { flex: 1; min-height: 160px; width: 100%; container-type: size; display: grid; place-items: center; }
+  /* 12장면(4×3칸) 합본. 1번 장면이 박에 맞는 기준 장면이다. 화면 배경색은 움짤 배경색과 같게 둔다 */
+  #dancer { width: min(360px, 100cqw, 100cqh); aspect-ratio: 1; border-radius: 12px; background: url(santa.webp) 0 0 / 400% 300%; }
+  #beat { font-size: 40px; line-height: 1; font-weight: 700; font-variant-numeric: tabular-nums; }
   label { font-size: 20px; }
   #bpm { width: 4ch; height: 56px; font-size: 40px; text-align: center; }
   #slider { width: 100%; max-width: 400px; height: 48px; }
@@ -26,6 +30,7 @@
 </head>
 <body>
   <div id="pulse"></div>
+  <div id="stage"><div id="dancer"></div></div>
   <div id="beat" aria-hidden="true">–</div>
   <p id="error" role="alert" hidden></p>
   <label>BPM <input id="bpm" type="number" inputmode="numeric" min="40" max="240" value="120"></label>
@@ -96,6 +101,7 @@ const ctx = new AudioContext();
 let node = null;
 let queue = [];   // 엔진이 보냈지만 아직 화면에 그리지 않은 박
 let drawId = 0;
+let last = null;  // 마지막으로 화면에 그린 박
 
 $('flash').checked = !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -105,12 +111,23 @@ function draw() {
   const now = ctx.currentTime - (ctx.outputLatency || 0);
   let due = null;
   while (queue.length && queue[0].time <= now) due = queue.shift();  // 밀린 박은 마지막 것만 남긴다
+  if (due) last = due;
+  if (last) dance(last.beat + Math.max(0, now - last.time) * $('slider').value / 60);
   if (!due) return;
   $('beat').textContent = due.beat + 1;
   if (due.flash && $('flash').checked && now - due.time < 0.1) {  // 0.1초 넘게 늦은 깜빡임은 버린다
     // 0.7보다 진하게 하면 밝기 변화가 WCAG의 '섬광' 기준(10%)을 넘는다
     $('pulse').animate([{ opacity: due.beat === 0 ? 0.7 : 0.3 }, { opacity: 0 }], { duration: 300, easing: 'ease-out' });
   }
+}
+
+// position: 마디 첫 박부터 센 박 위치(소수 포함). 움짤은 한 박에 한 번 돈다
+function dance(position) {
+  const part = position % 1, frame = Math.floor(part * 12);
+  $('dancer').style.backgroundPosition = `${frame % 4 / 3 * 100}% ${Math.floor(frame / 4) / 2 * 100}%`;
+  // 박에서 커졌다가 0.1초쯤에 걸쳐 돌아온다. 첫 박은 더 크게
+  const size = Math.floor(position) % 4 === 0 ? 0.08 : 0.025;
+  $('dancer').style.transform = `scale(${1 + size * Math.exp(-part * 60 / $('slider').value / 0.1)})`;
 }
 
 function setBpm(value) {
@@ -128,6 +145,8 @@ $('toggle').onclick = () => {
     node = null;
     queue = [];
     cancelAnimationFrame(drawId);
+    last = null;
+    $('dancer').style = '';
     $('beat').textContent = '–';
   } else {
     ctx.resume();  // iPhone은 터치 처리 안에서 바로 불러야 소리가 난다
