@@ -40,6 +40,14 @@ function assertClicks(clicks, expected) {
   return `클릭 ${clicks.length}개, 최대 오차 ${worst.toFixed(2)}샘플`;
 }
 
+// 어느 1초를 잘라도 깜빡임이 3회 이하인지 본다 (1ms는 샘플 반올림 여유)
+function assertFlashLimit(messages) {
+  const times = messages.filter(m => m.flash).map(m => m.time);
+  assert(times.length, '깜빡임이 없음');
+  const at = times.findIndex((t, i) => times[i + 3] - t < 0.999);
+  assert(at === -1, `${times[at]?.toFixed(2)}초부터 1초 안에 4회 이상`);
+}
+
 const tenMinutes = bpm => async url => {
   const { clicks } = await render(url, 600, bpm);
   return assertClicks(clicks, Array.from({ length: bpm * 10 }, (_, i) => i * SR * 60 / bpm));
@@ -73,6 +81,24 @@ const tests = {
     const min = Math.min(...gaps);
     assert(min >= SR * 60 / 240 - 1, `최소 간격 ${min}샘플`);
     return `최소 간격 ${(min / SR * 1000).toFixed(1)}ms (240 BPM = 250ms)`;
+  },
+  '깜빡임: 180 BPM까지 매 박, 181부터 두 박에 한 번': async url => {
+    for (const bpm of [40, 180, 181, 240]) {
+      const { messages } = await render(url, 20, bpm);
+      assertFlashLimit(messages);
+      const wrong = messages.findIndex(m => m.flash !== (bpm <= 180 || m.beat % 2 === 0));
+      assert(wrong === -1, `${bpm} BPM의 ${wrong}번 박이 다름`);
+    }
+  },
+  '깜빡임: 박마다 BPM을 바꿔도 초당 3회 이하': async url => {
+    // 홀수 박 직후 240, 짝수 박 직후 180으로 왕복하면 간격 제한 없이는 초당 4회가 된다
+    const after = frame => Math.ceil(frame / 128 + 1) * 128;
+    const changes = Array.from({ length: 36 }, (_, i) => i * 28000).flatMap(f => [[after(f + 16000), 240], [after(f + 28000), 180]]);
+    changes.push([after(21.5 * SR), 240]);
+    const { messages } = await render(url, 25, 180, changes);
+    assertFlashLimit(messages);
+    const firstBeats = messages.filter(m => m.beat === 0 && m.time > 22);  // 변경이 끝난 뒤
+    assert(firstBeats.length && firstBeats.every(m => m.flash), '첫 박이 깜빡이지 않음');
   },
 };
 

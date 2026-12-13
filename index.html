@@ -12,19 +12,25 @@
     font-family: system-ui, sans-serif; background: #14161c; color: #f2f2f2;
     touch-action: manipulation;
   }
+  #pulse { position: fixed; inset: 0; z-index: -1; background: #3d6bff; opacity: 0; pointer-events: none; }
   #beat { margin: auto; font-size: 160px; font-weight: 700; font-variant-numeric: tabular-nums; }
   label { font-size: 20px; }
   #bpm { width: 4ch; height: 56px; font-size: 40px; text-align: center; }
   #slider { width: 100%; max-width: 400px; height: 48px; }
-  #toggle { width: 100%; max-width: 400px; height: 72px; font-size: 24px; border: 0; border-radius: 16px; background: #4c7dff; color: #fff; }
+  #toggle { width: 100%; max-width: 400px; height: 72px; font-size: 24px; border: 0; border-radius: 16px; background: #f2f2f2; color: #14161c; }
   #toggle:disabled { opacity: .4; }
+  .flash { display: flex; align-items: center; gap: 12px; min-height: 48px; }
+  .flash input { width: 28px; height: 28px; }
+  .flash small { display: block; font-size: 14px; }
 </style>
 </head>
 <body>
+  <div id="pulse"></div>
   <div id="beat" aria-hidden="true">–</div>
   <p id="error" role="alert" hidden></p>
   <label>BPM <input id="bpm" type="number" inputmode="numeric" min="40" max="240" value="120"></label>
   <input id="slider" type="range" min="40" max="240" value="120" aria-label="BPM 슬라이더">
+  <label class="flash"><input id="flash" type="checkbox"><span>화면 깜빡임<small>빛에 민감하면 꺼 주세요</small></span></label>
   <button id="toggle" disabled>시작</button>
 
 <!-- 박자 엔진: 오디오 스레드에서 실행된다. test.html도 이 코드를 그대로 꺼내 검사한다. -->
@@ -41,6 +47,7 @@ registerProcessor('metronome', class extends AudioWorkletProcessor {
   next = null;           // 다음 박 위치(샘플). 소수점을 버리지 않아 오차가 쌓이지 않는다
   last = null;           // 마지막 박 위치(샘플)
   clickAt = -Infinity;   // 지금 울리는 클릭이 시작된 샘플
+  flashAt = -Infinity;   // 마지막으로 깜빡인 박의 샘플
   stopped = false;
 
   constructor() {
@@ -62,8 +69,12 @@ registerProcessor('metronome', class extends AudioWorkletProcessor {
       const frame = currentFrame + i;
       if (!this.stopped && frame >= Math.round(this.next)) {
         this.clickAt = frame;
-        this.freq = this.beat % BEATS_PER_BAR === 0 ? 1600 : 1000;
-        this.port.postMessage({ beat: this.beat % BEATS_PER_BAR, time: frame / sampleRate });
+        const beat = this.beat % BEATS_PER_BAR;
+        this.freq = beat === 0 ? 1600 : 1000;
+        // 깜빡임은 초당 3회까지(WCAG 2.3.1): 180 BPM을 넘으면 두 박에 한 번, BPM을 바꾸는 중에도 1/3초 간격을 지킨다
+        const flash = (bpm <= 180 || beat % 2 === 0) && frame - this.flashAt >= Math.floor(sampleRate / 3);
+        if (flash) this.flashAt = frame;
+        this.port.postMessage({ beat, time: frame / sampleRate, flash });
         this.beat++;
         this.last = this.next;
         this.next += interval;
@@ -83,6 +94,24 @@ registerProcessor('metronome', class extends AudioWorkletProcessor {
 const $ = id => document.getElementById(id);
 const ctx = new AudioContext();
 let node = null;
+let queue = [];   // 엔진이 보냈지만 아직 화면에 그리지 않은 박
+let drawId = 0;
+
+$('flash').checked = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function draw() {
+  drawId = requestAnimationFrame(draw);
+  // 소리가 스피커(이어폰)까지 가는 시간만큼 화면도 늦춘다
+  const now = ctx.currentTime - (ctx.outputLatency || 0);
+  let due = null;
+  while (queue.length && queue[0].time <= now) due = queue.shift();  // 밀린 박은 마지막 것만 남긴다
+  if (!due) return;
+  $('beat').textContent = due.beat + 1;
+  if (due.flash && $('flash').checked && now - due.time < 0.1) {  // 0.1초 넘게 늦은 깜빡임은 버린다
+    // 0.7보다 진하게 하면 밝기 변화가 WCAG의 '섬광' 기준(10%)을 넘는다
+    $('pulse').animate([{ opacity: due.beat === 0 ? 0.7 : 0.3 }, { opacity: 0 }], { duration: 300, easing: 'ease-out' });
+  }
+}
 
 function setBpm(value) {
   const bpm = Math.min(240, Math.max(40, Math.round(value) || 120));
@@ -97,6 +126,8 @@ $('toggle').onclick = () => {
     node.port.onmessage = null;
     node.port.postMessage('stop');
     node = null;
+    queue = [];
+    cancelAnimationFrame(drawId);
     $('beat').textContent = '–';
   } else {
     ctx.resume();  // iPhone은 터치 처리 안에서 바로 불러야 소리가 난다
@@ -104,8 +135,9 @@ $('toggle').onclick = () => {
       numberOfInputs: 0,
       parameterData: { bpm: +$('slider').value },
     });
-    node.port.onmessage = e => { $('beat').textContent = e.data.beat + 1; };
+    node.port.onmessage = e => queue.push(e.data);
     node.connect(ctx.destination);
+    draw();
   }
   $('toggle').textContent = node ? '정지' : '시작';
 };
